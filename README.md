@@ -2,6 +2,10 @@
 
 A playable, non-ASCII Tetris plugin implemented in Lua for the [GridLock IDE](https://github.com/bnorthern42/GridLock). It renders directly inside a floating retained-mode 2D canvas popup, providing a classic falling-block puzzle game while waiting for compilation jobs, long test suites, or remote Slurm queue allocations.
 
+---
+![Output](Tetris.png)
+---
+
 ## Features
 
 - Non-ASCII Retained-Mode Canvas: Built using GridLock's `gl.ui.create_canvas` and vector drawing primitives (`rect`, `line`, `text`).
