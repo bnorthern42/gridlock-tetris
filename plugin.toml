@@ -1,0 +1,8 @@
+[plugin]
+id = "org.gridlock.tetris"
+name = "GridLock Tetris"
+version = "0.1.0"
+abi_version = "2.0.0"
+entry = "init.lua"
+description = "Playable 7-bag Tetris inside a GridLock retained-mode 2D canvas popup while waiting on builds or Slurm queues."
+license = "MIT"
