@@ -1,21 +1,26 @@
 -- tetris_canvas_popup.lua
 -- Graphical Non-ASCII Tetris in a Floating 2D Canvas Popup
 
-local core = gl.api or gl.core
-local canvas_id = nil
-local game_gen = 0
-local alive = true
+local M = {}
+M.popup = nil
+M.canvas = nil
+M.timer = nil
 
--- Board dimensions & pixel layout
+local AUTO_OPEN = false
+
+-- Board dimensions & pixel layout (explicit compact popup size)
+local POPUP_W = 430
+local POPUP_H = 512
+
 local COLS = 10
 local ROWS = 20
 local CELL = 24
-local BOARD_X = 20
-local BOARD_Y = 20
-local BOARD_W = COLS * CELL
-local BOARD_H = ROWS * CELL
-local HUD_X = BOARD_X + BOARD_W + 20
-local HUD_W = 165
+local BOARD_X = 16
+local BOARD_Y = 16
+local BOARD_W = COLS * CELL -- 240
+local BOARD_H = ROWS * CELL -- 480
+local HUD_X = BOARD_X + BOARD_W + 16 -- 272
+local HUD_W = POPUP_W - HUD_X - 16 -- 142
 
 -- Colors (0xRRGGBBAA)
 local C_BG        = 0x131620FF
@@ -168,6 +173,9 @@ local function spawn_piece()
   end
 end
 
+local start_timer -- forward declaration
+local render      -- forward declaration
+
 local function lock_piece()
   local shape = PIECES[cur.kind].rot[cur.r]
   for _, c in ipairs(shape) do
@@ -206,7 +214,11 @@ local function lock_piece()
     local pts = { 100, 300, 500, 800 }
     score = score + (pts[cleared] or 800) * level
     lines = lines + cleared
+    local old_level = level
     level = math.floor(lines / 10) + 1
+    if level ~= old_level and not paused and not game_over then
+      start_timer()
+    end
   end
 
   spawn_piece()
@@ -218,13 +230,6 @@ local function ghost_y()
     gy = gy + 1
   end
   return gy
-end
-
-local function ensure_canvas()
-  if not canvas_id then
-    canvas_id = gl.ui.create_canvas("Tetris", "popup")
-  end
-  return canvas_id
 end
 
 local function draw_cell(cmds, px, py, size, kind)
@@ -244,10 +249,10 @@ local function draw_cell(cmds, px, py, size, kind)
   }
 end
 
-local function render()
-  local cid = ensure_canvas()
-  local total_w = HUD_X + HUD_W + 20
-  local total_h = BOARD_Y + BOARD_H + 20
+function render()
+  local cid = M.canvas or "Tetris"
+  local total_w = POPUP_W
+  local total_h = POPUP_H
 
   local cmds = {
     { op = "clear", rgba = C_BG },
@@ -306,22 +311,22 @@ local function render()
 
   -- Right HUD: Next Piece box
   local next_box_y = BOARD_Y
-  local next_box_h = 112
+  local next_box_h = 105
   cmds[#cmds + 1] = { op = "rect", x0 = HUD_X, y0 = next_box_y, x1 = HUD_X + HUD_W, y1 = next_box_y + next_box_h, rgba = C_PANEL_BG, filled = true }
   cmds[#cmds + 1] = { op = "rect", x0 = HUD_X, y0 = next_box_y, x1 = HUD_X + HUD_W, y1 = next_box_y + next_box_h, rgba = C_BORDER, filled = false, stroke_width = 1.0 }
   cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = next_box_y + 20, rgba = C_MUTED, text = "NEXT PIECE" }
 
   local nshape = PIECES[next_kind].rot[1]
-  local pcell = 20
-  local preview_ox = HUD_X + 42
+  local pcell = 18
+  local preview_ox = HUD_X + math.floor((HUD_W - 4 * pcell) / 2)
   local preview_oy = next_box_y + 36
   for _, c in ipairs(nshape) do
     draw_cell(cmds, preview_ox + c[1] * pcell, preview_oy + c[2] * pcell, pcell, next_kind)
   end
 
   -- Right HUD: Score / Level / Lines
-  local stat_y = next_box_y + next_box_h + 12
-  local stat_h = 128
+  local stat_y = next_box_y + next_box_h + 10
+  local stat_h = 118
   cmds[#cmds + 1] = { op = "rect", x0 = HUD_X, y0 = stat_y, x1 = HUD_X + HUD_W, y1 = stat_y + stat_h, rgba = C_PANEL_BG, filled = true }
   cmds[#cmds + 1] = { op = "rect", x0 = HUD_X, y0 = stat_y, x1 = HUD_X + HUD_W, y1 = stat_y + stat_h, rgba = C_BORDER, filled = false, stroke_width = 1.0 }
 
@@ -329,18 +334,18 @@ local function render()
   cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = stat_y + 40, rgba = C_TEXT, text = tostring(score) }
   cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = stat_y + 64, rgba = C_MUTED, text = "LEVEL" }
   cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = stat_y + 82, rgba = C_ACCENT, text = tostring(level) }
-  cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = stat_y + 106, rgba = C_MUTED, text = "LINES: " .. tostring(lines) }
+  cmds[#cmds + 1] = { op = "text", x0 = HUD_X + 12, y0 = stat_y + 104, rgba = C_MUTED, text = "LINES: " .. tostring(lines) }
 
   -- Right HUD: Clickable Control Pad
   buttons = {}
-  local pad_y = stat_y + stat_h + 12
+  local pad_y = stat_y + stat_h + 10
   local bw = math.floor((HUD_W - 6) / 2)
-  local bh = 30
+  local bh = 28
 
   local function add_btn(bx, by, w, h, label, action_id)
     cmds[#cmds + 1] = { op = "rect", x0 = bx, y0 = by, x1 = bx + w, y1 = by + h, rgba = C_BTN_BG, filled = true }
     cmds[#cmds + 1] = { op = "rect", x0 = bx, y0 = by, x1 = bx + w, y1 = by + h, rgba = C_BTN_BDR, filled = false, stroke_width = 1.0 }
-    cmds[#cmds + 1] = { op = "text", x0 = bx + 10, y0 = by + 20, rgba = C_TEXT, text = label }
+    cmds[#cmds + 1] = { op = "text", x0 = bx + 8, y0 = by + 19, rgba = C_TEXT, text = label }
     buttons[#buttons + 1] = { x0 = bx, y0 = by, x1 = bx + w, y1 = by + h, action = action_id }
   end
 
@@ -355,15 +360,47 @@ local function render()
   if paused and not game_over then
     cmds[#cmds + 1] = { op = "rect", x0 = BOARD_X + 24, y0 = BOARD_Y + 190, x1 = BOARD_X + BOARD_W - 24, y1 = BOARD_Y + 250, rgba = C_OVER_BG, filled = true }
     cmds[#cmds + 1] = { op = "rect", x0 = BOARD_X + 24, y0 = BOARD_Y + 190, x1 = BOARD_X + BOARD_W - 24, y1 = BOARD_Y + 250, rgba = C_ACCENT, filled = false, stroke_width = 2.0 }
-    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 76, y0 = BOARD_Y + 225, rgba = C_ACCENT, text = "PAUSED" }
+    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 70, y0 = BOARD_Y + 225, rgba = C_ACCENT, text = "PAUSED" }
   elseif game_over then
     cmds[#cmds + 1] = { op = "rect", x0 = BOARD_X + 16, y0 = BOARD_Y + 175, x1 = BOARD_X + BOARD_W - 16, y1 = BOARD_Y + 265, rgba = C_OVER_BG, filled = true }
     cmds[#cmds + 1] = { op = "rect", x0 = BOARD_X + 16, y0 = BOARD_Y + 175, x1 = BOARD_X + BOARD_W - 16, y1 = BOARD_Y + 265, rgba = C_OVER_BDR, filled = false, stroke_width = 2.0 }
-    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 58, y0 = BOARD_Y + 210, rgba = C_OVER_BDR, text = "GAME OVER" }
-    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 34, y0 = BOARD_Y + 238, rgba = C_TEXT, text = "Click Restart or 'r'" }
+    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 54, y0 = BOARD_Y + 210, rgba = C_OVER_BDR, text = "GAME OVER" }
+    cmds[#cmds + 1] = { op = "text", x0 = BOARD_X + 30, y0 = BOARD_Y + 238, rgba = C_TEXT, text = "Click Restart or 'r'" }
   end
 
-  gl.ui.canvas_draw(cid, cmds)
+  if gl and gl.ui and gl.ui.canvas_draw then
+    gl.ui.canvas_draw(cid, cmds)
+  end
+end
+
+local function close_game()
+  if M.timer then
+    M.timer:stop()
+    M.timer = nil
+  end
+  local p = M.popup
+  M.popup = nil
+  M.canvas = nil
+  if p then
+    p:close()
+  end
+end
+
+local function focus_popup()
+  if M.popup and M.popup.focus then
+    pcall(function() M.popup:focus() end)
+  elseif M.canvas and type(M.canvas) == "table" and M.canvas.focus then
+    pcall(function() M.canvas:focus() end)
+  end
+  if gl and gl.core and gl.core.set_timeout then
+    gl.core.set_timeout(0, function()
+      if M.popup and M.popup.focus then
+        pcall(function() M.popup:focus() end)
+      elseif M.canvas and type(M.canvas) == "table" and M.canvas.focus then
+        pcall(function() M.canvas:focus() end)
+      end
+    end)
+  end
 end
 
 local function move_horiz(dx)
@@ -407,8 +444,72 @@ local function hard_drop()
   render()
 end
 
+function start_timer()
+  if M.timer then
+    if M.timer.stop then
+      M.timer:stop()
+    end
+    M.timer = nil
+  end
+
+  local function tick()
+    if paused or game_over then return end
+    if not collides(cur.kind, cur.r, cur.x, cur.y + 1) then
+      cur.y = cur.y + 1
+    else
+      lock_piece()
+    end
+    render()
+  end
+
+  local delay_ms = math.max(90, 520 - (level - 1) * 40)
+
+  if gl and gl.core and gl.core.set_interval then
+    local handle = gl.core.set_interval(delay_ms, tick)
+    if handle and (type(handle) == "userdata" or (type(handle) == "table" and handle.stop)) then
+      M.timer = handle
+    elseif handle then
+      M.timer = {
+        _id = handle,
+        stop = function(self)
+          if gl and gl.core and gl.core.clear_interval and self._id then
+            gl.core.clear_interval(self._id)
+          end
+        end
+      }
+    end
+  end
+
+  if not M.timer then
+    local stopped = false
+    local timer_obj = {
+      stop = function(self)
+        stopped = true
+      end
+    }
+    local function runner()
+      if stopped then return end
+      tick()
+      local next_delay = math.max(90, 520 - (level - 1) * 40)
+      if not stopped then
+        if gl and gl.core and gl.core.set_timeout then
+          gl.core.set_timeout(next_delay, runner)
+        elseif gl and (gl.api or gl.core) and (gl.api or gl.core).defer_fn then
+          (gl.api or gl.core).defer_fn(next_delay, runner)
+        end
+      end
+    end
+    if gl and gl.core and gl.core.set_timeout then
+      gl.core.set_timeout(delay_ms, runner)
+      M.timer = timer_obj
+    elseif gl and (gl.api or gl.core) and (gl.api or gl.core).defer_fn then
+      (gl.api or gl.core).defer_fn(delay_ms, runner)
+      M.timer = timer_obj
+    end
+  end
+end
+
 local function restart_game()
-  game_gen = game_gen + 1
   clear_board()
   bag = {}
   score = 0
@@ -418,28 +519,8 @@ local function restart_game()
   game_over = false
   next_kind = next_from_bag()
   spawn_piece()
+  start_timer()
   render()
-
-  local my_gen = game_gen
-  local function tick()
-    if not alive or my_gen ~= game_gen then return end
-    if not paused and not game_over then
-      if not collides(cur.kind, cur.r, cur.x, cur.y + 1) then
-        cur.y = cur.y + 1
-      else
-        lock_piece()
-      end
-      render()
-    end
-    local delay_ms = math.max(90, 520 - (level - 1) * 40)
-    if core and core.defer_fn then
-      core.defer_fn(delay_ms, tick)
-    end
-  end
-
-  if core and core.defer_fn then
-    core.defer_fn(520, tick)
-  end
 end
 
 local function handle_action(act)
@@ -458,48 +539,202 @@ local function handle_action(act)
   end
 end
 
-local cid = ensure_canvas()
-
--- On-canvas button clicks
-gl.ui.canvas_on_click(cid, function(ev)
-  for _, b in ipairs(buttons) do
-    if ev.x >= b.x0 and ev.x <= b.x1 and ev.y >= b.y0 and ev.y <= b.y1 then
-      handle_action(b.action)
-      break
-    end
+local function handle_key(key)
+  local k_raw = key
+  if type(key) == "table" and key.key then
+    k_raw = key.key
   end
-end)
+  local k_str = tostring(k_raw or "")
+  local k = k_str:lower()
 
--- Direct keyboard handler when the floating canvas popup has focus
-if gl.ui.canvas_on_key then
-  gl.ui.canvas_on_key(cid, function(ev)
-    local k = tostring(ev.key or ""):lower()
-    if k == "left" or k == "a" or k == "h" then handle_action("left")
-    elseif k == "right" or k == "d" or k == "l" then handle_action("right")
-    elseif k == "up" or k == "w" or k == "k" or k == "x" then handle_action("rotate")
-    elseif k == "down" or k == "s" or k == "j" then handle_action("soft")
-    elseif k == " " or k == "space" then handle_action("hard")
-    elseif k == "p" then handle_action("pause")
-    elseif k == "r" then handle_action("restart")
-    end
-  end)
+  if k_str == "Escape" or k_str == "Esc" or k == "escape" or k == "esc" or k == "q" then
+    close_game()
+    return
+  end
+
+  if k == "left" or k == "a" or k == "h" then
+    handle_action("left")
+  elseif k == "right" or k == "d" or k == "l" then
+    handle_action("right")
+  elseif k == "up" or k == "w" or k == "k" or k == "x" then
+    handle_action("rotate")
+  elseif k == "down" or k == "s" or k == "j" then
+    handle_action("soft")
+  elseif k == " " or k == "space" then
+    handle_action("hard")
+  elseif k == "p" then
+    handle_action("pause")
+  elseif k == "r" then
+    handle_action("restart")
+  end
 end
 
--- Editor Normal-mode keymaps (when editor has focus)
-gl.keymap.register_command("tetris.left",    "Tetris: Move Left",  function() handle_action("left") end)
-gl.keymap.register_command("tetris.right",   "Tetris: Move Right", function() handle_action("right") end)
-gl.keymap.register_command("tetris.rotate",  "Tetris: Rotate",     function() handle_action("rotate") end)
-gl.keymap.register_command("tetris.soft",    "Tetris: Soft Drop",  function() handle_action("soft") end)
-gl.keymap.register_command("tetris.hard",    "Tetris: Hard Drop",  function() handle_action("hard") end)
-gl.keymap.register_command("tetris.pause",   "Tetris: Pause",      function() handle_action("pause") end)
-gl.keymap.register_command("tetris.restart", "Tetris: Restart",    function() handle_action("restart") end)
+local function ensure_window_and_canvas()
+  local cid = M.canvas or "Tetris"
 
-gl.keymap.set("normal", "h",       "tetris.left")
-gl.keymap.set("normal", "l",       "tetris.right")
-gl.keymap.set("normal", "k",       "tetris.rotate")
-gl.keymap.set("normal", "j",       "tetris.soft")
-gl.keymap.set("normal", "<Space>", "tetris.hard")
-gl.keymap.set("normal", "p",       "tetris.pause")
-gl.keymap.set("normal", "r",       "tetris.restart")
+  local popup_opts = {
+    title = "Tetris",
+    width = POPUP_W,
+    height = POPUP_H,
+    on_close = close_game,
+    on_key = handle_key,
+  }
 
-restart_game()
+  if not M.popup and gl and gl.ui and gl.ui.create_popup then
+    local ok, p = pcall(gl.ui.create_popup, popup_opts)
+    if ok and p then
+      M.popup = p
+    else
+      local ok2, p2 = pcall(gl.ui.create_popup, "Tetris", POPUP_W, POPUP_H, popup_opts)
+      if ok2 and p2 then
+        M.popup = p2
+      end
+    end
+  end
+
+  if not M.canvas and gl and gl.ui and gl.ui.create_canvas then
+    local ok, c = pcall(gl.ui.create_canvas, "Tetris", "popup", POPUP_W, POPUP_H)
+    if ok and c then
+      M.canvas = c
+      cid = c
+    else
+      local ok2, c2 = pcall(gl.ui.create_canvas, {
+        title = "Tetris",
+        target = "popup",
+        width = POPUP_W,
+        height = POPUP_H,
+      })
+      if ok2 and c2 then
+        M.canvas = c2
+        cid = c2
+      end
+    end
+  end
+
+  if not M.canvas then
+    M.canvas = cid
+  end
+
+  if not M.popup then
+    M.popup = {
+      close = function(self)
+        if gl and gl.ui and gl.ui.close_popup then
+          gl.ui.close_popup("Tetris")
+        elseif gl and gl.ui and gl.ui.close_canvas and M.canvas then
+          gl.ui.close_canvas(M.canvas)
+        end
+      end,
+      focus = function(self)
+        if gl and gl.ui and gl.ui.focus_popup then
+          gl.ui.focus_popup("Tetris")
+        elseif gl and gl.ui and gl.ui.focus_canvas and M.canvas then
+          gl.ui.focus_canvas(M.canvas)
+        end
+      end,
+      on_close = close_game,
+      on_key = handle_key,
+    }
+  else
+    if type(M.popup) == "table" then
+      M.popup.on_close = close_game
+      M.popup.on_key = handle_key
+      if not M.popup.close and gl and gl.ui and gl.ui.close_popup then
+        M.popup.close = function(self) gl.ui.close_popup("Tetris") end
+      end
+      if not M.popup.focus and gl and gl.ui and gl.ui.focus_popup then
+        M.popup.focus = function(self) gl.ui.focus_popup("Tetris") end
+      end
+    else
+      pcall(function() M.popup.on_close = close_game end)
+      pcall(function() M.popup.on_key = handle_key end)
+    end
+  end
+
+  if gl and gl.ui and gl.ui.canvas_on_click then
+    gl.ui.canvas_on_click(cid, function(ev)
+      for _, b in ipairs(buttons) do
+        if ev.x >= b.x0 and ev.x <= b.x1 and ev.y >= b.y0 and ev.y <= b.y1 then
+          handle_action(b.action)
+          focus_popup()
+          break
+        end
+      end
+    end)
+  end
+
+  if gl and gl.ui and gl.ui.canvas_on_key then
+    gl.ui.canvas_on_key(cid, function(ev)
+      handle_key(ev)
+    end)
+  end
+
+  return cid
+end
+
+function M.open()
+  if M.popup then
+    if M.popup.focus then
+      M.popup:focus()
+    end
+    render()
+    return
+  end
+
+  clear_board()
+  bag = {}
+  score = 0
+  lines = 0
+  level = 1
+  paused = false
+  game_over = false
+  next_kind = next_from_bag()
+  spawn_piece()
+
+  ensure_window_and_canvas()
+  start_timer()
+  render()
+
+  if M.popup and M.popup.focus then
+    M.popup:focus()
+  end
+  if gl and gl.core and gl.core.set_timeout then
+    gl.core.set_timeout(0, function()
+      if M.popup then
+        M.popup:focus()
+      end
+    end)
+  end
+end
+
+function M.shutdown()
+  close_game()
+end
+
+function M.setup()
+  if gl and gl.keymap and gl.keymap.register_command then
+    gl.keymap.register_command("tetris.open", "Open Tetris", M.open)
+    gl.keymap.register_command("tetris.left", "Tetris: Move Left", function() handle_action("left") end)
+    gl.keymap.register_command("tetris.right", "Tetris: Move Right", function() handle_action("right") end)
+    gl.keymap.register_command("tetris.rotate", "Tetris: Rotate", function() handle_action("rotate") end)
+    gl.keymap.register_command("tetris.soft", "Tetris: Soft Drop", function() handle_action("soft") end)
+    gl.keymap.register_command("tetris.hard", "Tetris: Hard Drop", function() handle_action("hard") end)
+    gl.keymap.register_command("tetris.pause", "Tetris: Pause", function() handle_action("pause") end)
+    gl.keymap.register_command("tetris.restart", "Tetris: Restart", function() handle_action("restart") end)
+  end
+
+  if gl and gl.keymap then
+    if gl.keymap.bind then
+      gl.keymap.bind("normal", "<leader>gt", "tetris.open")
+    elseif gl.keymap.set then
+      gl.keymap.set("normal", "<leader>gt", "tetris.open")
+    end
+  end
+
+  if AUTO_OPEN then
+    if gl and gl.core and gl.core.set_timeout then
+      gl.core.set_timeout(0, M.open)
+    end
+  end
+end
+
+return M
